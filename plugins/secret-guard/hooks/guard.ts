@@ -1,6 +1,6 @@
 import type { EngineInterface as $, Register } from 'claude-code'
 
-import { allowedNames, commitRange, ENV_FILES, findGitSend, type Mode, parseEnv, parseVault, quote, redact, rehydrate, replayable, ruleOf, scrubKnown } from './redact.ts'
+import { allowedNames, commitRange, ENV_FILES, findGitAdd, findGitSend, type Mode, parseEnv, parseVault, quote, redact, rehydrate, replayable, ruleOf, scrubKnown } from './redact.ts'
 import type { SecretGuardHealth as Health } from '../types/index.d.ts'
 
 // ponytail: plaintext env file (dir 700, file 600); age-encrypt it if the disk itself is a concern
@@ -112,10 +112,20 @@ const guard = async ($: $, text: string, mode: Mode, source: string) => {
 
 const NETWORK = /\b(curl|wget|nc|ncat|socat|scp|rsync|ssh|http|httpie|xh|python3?\s+-c|node\s+-e)\b/
 // cd X && git ..., or git -C X ...
-const gitDir = (command: string, dir: string | undefined, cwd: string) => {
+// ponytail: $NAME/${NAME} expand only from literal NAME=value assignments earlier in the same command text,
+// never eval'd; a computed value ($(...), backticks) or an unknown name stays as is and git diff fails -> ask
+const gitDir = (command: string, dir: string | undefined, cwd: string, home: string | undefined) => {
   const c = dir ?? command.match(/^\s*cd\s+(\S+)\s*&&/)?.[1]
   if (!c) return cwd
+  const vars = new Map<string, string>()
+  for (const m of command.slice(0, command.indexOf(c)).matchAll(/(?:^|[;&|\n])\s*(?:export\s+)?([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|]*)/g)) {
+    const v = (m[2] ?? '').replace(/^["']|["']$/g, '')
+    if (/\$\(|`/.test(v)) vars.delete(m[1] ?? '')
+    else vars.set(m[1] ?? '', v)
+  }
   const p = c.replace(/^["']|["']$/g, '')
+    .replace(/\$(?:\{(\w+)\}|(\w+))/g, (s, a, b) => vars.get(a ?? b) ?? s)
+    .replace(/^~(?=\/|$)/, home ?? '~')
   return p.startsWith('/') ? p : `${cwd}/${p}`
 }
 
@@ -298,15 +308,27 @@ export const register: Register = on => {
 const gitCheck = async ($: $, command: string) => {
   const send = findGitSend(command)
   if (!send) return undefined
-  const dir = gitDir(command, send.dir, await $.session.cwd())
+  const dir = gitDir(command, send.dir, await $.session.cwd(), await $.env.get('HOME'))
   const { kind } = send
-  const range = kind === 'push' ? ['@{upstream}..HEAD'] : send.cz ? ['--cached'] : commitRange(send.args)
+  const add = kind === 'commit' ? findGitAdd(command) : undefined
+  // ponytail: with an add in the command, HEAD over-scans unstaged tracked changes the commit may not take
+  const range = kind === 'push' ? ['@{upstream}..HEAD'] : add ? ['HEAD'] : send.cz ? ['--cached'] : commitRange(send.args)
   const diff = await $.process.run(['git', '-C', dir, 'diff', '--unified=0', ...range])
-  if (diff.exitCode !== 0) {
+  // untracked files the add will stage show in no diff: list them read-only and scan their contents
+  const others = add && await $.process.run(['git', '-C', dir, 'ls-files', '-z', '--others', '--exclude-standard', '--', ...add])
+  const code = diff.exitCode || others?.exitCode || 0
+  let patch = diff.stdout
+  let unread = ''
+  for (const f of code ? [] : others?.stdout.split('\0').filter(Boolean) ?? []) {
+    const body = await $.fs.read(`${dir}/${f}`).catch(() => undefined)
+    if (body === undefined) { unread = f; break }
+    patch += `+++ b/${f}\n@@ -0,0 +1 @@\n${body.split('\n').map(l => `+${l}`).join('\n')}\n`
+  }
+  if (code !== 0 || unread) {
     if (kind === 'push') return undefined // no upstream yet, not a repo: let git itself answer
     // a commit we can't inspect is not a clean one
     const answer = await $.ui.ask(
-      `secret-guard: could not check this commit for secrets (git diff exit ${diff.exitCode}). Commit anyway?`,
+      `secret-guard: could not check this commit for secrets (${unread ? `cannot read ${unread}` : `git exit ${code}`}). Commit anyway?`,
       ['Allow', 'Deny'],
     ).catch(() => 'Deny')
     return answer === 'Allow' ? undefined : 'secret-guard: user denied a commit that could not be checked for secrets.'
@@ -317,7 +339,7 @@ const gitCheck = async ($: $, command: string) => {
   const where: string[] = []
   let file = ''
   let ln = 0
-  for (const l of diff.stdout.split('\n')) {
+  for (const l of patch.split('\n')) {
     if (l.startsWith('+++ ')) file = l.slice(4).replace(/^b\//, '')
     else if (l.startsWith('@@')) ln = Number(l.match(/\+(\d+)/)?.[1] ?? 0)
     else if (l.startsWith('+')) { added.push(l.slice(1)); where.push(`${file}:${ln++}`) }

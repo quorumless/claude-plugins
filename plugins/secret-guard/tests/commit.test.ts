@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { commitRange, findGitSend } from '../hooks/redact.ts'
+import { commitRange, findGitAdd, findGitSend } from '../hooks/redact.ts'
 
 // split so this file never holds a token-shaped string
 const j = (...p: string[]) => p.join('')
@@ -8,15 +8,22 @@ const ghp = j('gh', 'p_', 'a1B2'.repeat(9))
 const keyId = j('AK', 'IA', 'Q3EG', 'B7XK', 'M2PL', 'W4ZN')
 
 // a repo whose `git diff` prints `diff`, a user who answers `answer`, and a record of what ran and was asked
-const world = (on: any, diff: string, answer = 'Deny', exitCode = 0) => {
+// `untracked` maps an absolute path to its contents: git ls-files lists it, fs.read returns it (null: read fails)
+const world = (on: any, diff: string, answer = 'Deny', exitCode = 0, untracked: Record<string, string | null> = {}) => {
   const ran: string[][] = []
   const asked: string[] = []
   on('session.cwd', () => ({ value: '/proj' }))
   on('env.get', (_$: any, e: any) => ({ value: e.name === 'HOME' ? '/home/t' : undefined }))
-  on('fs.read', () => { throw new Error('ENOENT') })
+  on('fs.read', (_$: any, e: any) => {
+    if (typeof untracked[e.path] === 'string') return { value: untracked[e.path] }
+    throw new Error('ENOENT')
+  })
   on('process.run', (_$: any, e: any) => {
-    ran.push(e.argv ?? e.command ?? e.args ?? e)
-    return { value: { exitCode, stdout: diff, stderr: '' } }
+    const argv = e.argv ?? e.command ?? e.args ?? e
+    ran.push(argv)
+    const dir = `${argv[2]}/`
+    const listed = Object.keys(untracked).filter(p => p.startsWith(dir)).map(p => p.slice(dir.length)).join('\0')
+    return { value: { exitCode, stdout: argv.includes('ls-files') ? listed : diff, stderr: '' } }
   })
   on('tool.call', (_$: any, e: any) => {
     if (e.tool === 'AskUserQuestion') {
@@ -47,6 +54,67 @@ test('fix 11: Allow lets the commit through', async ($, on) => {
   expect(JSON.stringify(ran)).toContain('["git","-C","/proj","diff","--unified=0","HEAD","--","src/app.ts"]')
   expect(asked.length).toBe(1)
   expect(JSON.stringify(r)).not.toContain('denied')
+})
+
+test('git -C $R takes R from a literal assignment earlier in the same command', async ($, on) => {
+  const { ran } = world(on, '')
+  for (const c of [
+    'R=/abs/repo; git -C $R add a && git -C $R commit -m x',
+    'R=/abs/repo; git -C ${R} commit -m x',
+    'R="/abs/repo"; git -C "$R" commit -m x',
+    "export R='/abs/repo' && git -C $R commit -m x",
+    'git -C ~/repo commit -m x',
+  ]) await $.tool.call({ tool: 'Bash', command: c } as any)
+  expect(ran.filter(a => a[3] === 'diff').map(a => a[2])).toEqual(['/abs/repo', '/abs/repo', '/abs/repo', '/abs/repo', '/home/t/repo'])
+})
+
+test('an add before the commit: untracked files it stages are scanned and HEAD is diffed', async ($, on) => {
+  const { asked, ran } = world(on, '', 'Deny', 0, { '/abs/repo/vault/new.md': `note\ntoken: ${ghp}\n` })
+  const r: any = await $.tool.call({ tool: 'Bash', command: 'R=/abs/repo; git -C $R add vault/new.md && git -C $R commit -m x' } as any)
+  expect(JSON.stringify(ran)).toContain('["git","-C","/abs/repo","diff","--unified=0","HEAD"]')
+  expect(JSON.stringify(ran)).toContain('["git","-C","/abs/repo","ls-files","-z","--others","--exclude-standard","--","vault/new.md"]')
+  expect(asked.length).toBe(1)
+  expect(asked[0]).toContain('vault/new.md:2')
+  expect(asked[0]).not.toContain(ghp)
+  expect(JSON.stringify(r)).toContain('user denied')
+})
+
+test('an add of a clean untracked file does not ask', async ($, on) => {
+  const { asked, ran } = world(on, '', 'Deny', 0, { '/abs/repo/vault/new.md': 'just a note\n' })
+  await $.tool.call({ tool: 'Bash', command: 'R=/abs/repo; git -C $R add vault/new.md && git -C $R commit -m x' } as any)
+  expect(JSON.stringify(ran)).toContain('ls-files')
+  expect(asked.length).toBe(0)
+})
+
+test('an untracked file the add stages that cannot be read asks', async ($, on) => {
+  const { asked } = world(on, '', 'Deny', 0, { '/abs/repo/vault/new.md': null })
+  const r: any = await $.tool.call({ tool: 'Bash', command: 'git -C /abs/repo add vault/new.md && git -C /abs/repo commit -m x' } as any)
+  expect(asked.length).toBe(1)
+  expect(asked[0]).toContain('cannot read vault/new.md')
+  expect(JSON.stringify(r)).toContain('could not be checked')
+})
+
+test('a commit with no add still diffs the index only', async ($, on) => {
+  const { ran } = world(on, '')
+  await $.tool.call({ tool: 'Bash', command: 'git -C /abs/repo commit -m x' } as any)
+  expect(ran).toEqual([['git', '-C', '/abs/repo', 'diff', '--unified=0', '--cached']])
+})
+
+test('findGitAdd: named plain paths, else everything', () => {
+  expect(findGitAdd('git commit -m x')).toBeUndefined()
+  expect(findGitAdd('git -C /r add a.md b/c.md && git commit')).toEqual(['a.md', 'b/c.md'])
+  expect(findGitAdd('git stage -v a.md; git commit')).toEqual(['a.md'])
+  for (const c of ['git add -A && git commit', 'git add . && git commit', 'git add "my file" && git commit', 'git add $R/x; git commit', 'git add *.md && git commit']) {
+    expect(findGitAdd(c)).toEqual([])
+  }
+})
+
+test('git -C $X with no literal assignment stays as before', async ($, on) => {
+  const { ran } = world(on, '')
+  for (const c of ['git -C $X commit -m x', 'R=$(pwd); git -C $R commit -m x', 'R=`pwd`; git -C $R commit -m x']) {
+    await $.tool.call({ tool: 'Bash', command: c } as any)
+  }
+  expect(ran.map(a => a[2])).toEqual(['/proj/$X', '/proj/$R', '/proj/$R'])
 })
 
 test('fix 11: "git commit" inside a message or an echo is not a commit', async ($, on) => {

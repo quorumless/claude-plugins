@@ -238,6 +238,16 @@ export const findGitSend = (command: string) => {
   return { kind: m[2] === 'push' ? 'push' as const : 'commit' as const, cz: !!m[3], dir, args: text.slice(m.index + m[0].length) }
 }
 
+// a `git add`/`git stage` in the same command runs after the hook, so the index can't show what it stages:
+// the paths it names, [] for all (none named, '.', or any word that isn't a plain path), undefined for no add
+// ponytail: quoted, $var, glob and :(magic) pathspecs fall back to every untracked file; a shell parser if that's too wide
+export const findGitAdd = (command: string): string[] | undefined => {
+  const adds = [...command.matchAll(/(?:^|[;&|\n({'"])\s*(?:\S*\/)?git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+(?:add|stage)(?![\w-])([^;&|\n]*)/g)]
+  if (adds.length === 0) return undefined
+  const paths = adds.flatMap(m => (m[1] ?? '').trim().split(/\s+/).filter(w => w && !w.startsWith('-')))
+  return paths.length && paths.every(p => p !== '.' && /^[\w./@+,%=-]+$/.test(p)) ? paths : []
+}
+
 // what `git commit <args>` records: -a the work tree, explicit paths (--only/--include or bare) those
 // paths, else the index. Quoted text (the -m message) is blanked first so no word in it reads as a flag.
 // ponytail: a " inside a "$(cat <<EOF ...)" message breaks the blanking; a real shell parser if that bites
