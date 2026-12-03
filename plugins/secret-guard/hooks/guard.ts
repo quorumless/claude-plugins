@@ -205,7 +205,7 @@ export const register: Register = on => {
       let lines = ''
       for (const n of names) {
         const v = byName.get(n) ?? ''
-        if (vault.known.has(v) || vault.allowed.has(n)) continue
+        if (vault.known.has(v) || vault.allowed.has(n) || !replayable(v, 'manual rehydrated')) continue
         lines += `${/^SECRET_[0-9a-f]{10}$/.test(n) ? n : await hashName(v)}=${quote(v)} # manual rehydrated\n`
       }
       if (lines) await append($, lines)
@@ -356,9 +356,7 @@ const gitCheck = async ($: $, command: string) => {
     const name = await hashName(f.value)
     if (!allowed.has(name)) hits.set(name, { value: f.value, rule: f.rule })
   }
-  // a key id alone is an identifier, not a credential
-  const secret = [...hits.values()].some(h => h.rule === 'aws-secret' || h.rule === 'aws-pair')
-  const list = [...hits].filter(([, h]) => secret || h.rule !== 'aws-key-id').map(([n, h]) => `$${n} (${at(h.value)})`).join(', ')
+  const list = [...hits].map(([n, h]) => `$${n} (${at(h.value)})`).join(', ')
   if (!list) return undefined
 
   const answer = await $.ui.ask(`secret-guard: this ${kind} adds ${list}. ${kind === 'push' ? 'Push' : 'Commit'} anyway?`, ['Allow', 'Deny'])

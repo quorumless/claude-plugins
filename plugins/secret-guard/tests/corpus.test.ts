@@ -94,10 +94,11 @@ const stsToken = j('IQoJ', 'b3Jp', 'Z2lu', 'X2Vj', 'EH0a') + 'Kq7vX2mPz9wR4tLb'.
 
 test('fix 5: AWS credentials from aws sts JSON, CloudTrail and tab-separated output are masked', () => {
   const json = `{"Credentials": {"AccessKeyId": "${keyId}", "SecretAccessKey": "${secretKey}", "SessionToken": "${stsToken}"}}`
-  for (const v of [keyId, secretKey, stsToken]) masked(json, v)
+  for (const v of [secretKey, stsToken]) masked(json, v)
   masked(`"sessionToken": "${'Fz9/'.repeat(30)}"`, 'Fz9/'.repeat(30))
   const tsv = `ASSUME FAILED ${keyId}\t${secretKey}\t${stsToken}`
-  for (const v of [keyId, secretKey, stsToken]) masked(tsv, v)
+  for (const v of [secretKey, stsToken]) masked(tsv, v)
+  expect(run(tsv, 'keyword').text).toContain(keyId) // the key id is an identifier
   masked(j('aws_secret_', 'access_key = ', secretKey), secretKey)
   masked(`token ${stsToken} end`, stsToken, 'high')
 })
@@ -106,8 +107,8 @@ test('fix 5: AWS documentation examples are not masked', () => {
   clean(j('aws_access_key_id = AKIA', 'IOSFODNN7', 'EXAMPLE'), 'keyword')
   clean(j('aws_secret_', 'access_key = wJalrXUtnFEMI/K7MDENG/', 'bPxRfiCY', 'EXAMPLEKEY'), 'keyword')
   clean(j('AKIA', 'IOSFODNN7', 'EXAMPLE', '\twJalrXUtnFEMI/K7MDENG/', 'bPxRfiCY', 'EXAMPLEKEY'), 'keyword')
-  // lowercase hex beside a key id is no secret: only the id is masked
-  expect(run(`${keyId} commit ${'a3f19c'.repeat(6)}abcd`, 'high').found.map(f => f.rule)).toEqual(['aws-key-id'])
+  // lowercase hex beside a key id is no secret, and the id alone is not one either
+  expect(run(`${keyId} commit ${'a3f19c'.repeat(6)}abcd`, 'high').found).toEqual([])
 })
 
 test('fix 6: a routable GitLab PAT is masked with its full tail', () => {

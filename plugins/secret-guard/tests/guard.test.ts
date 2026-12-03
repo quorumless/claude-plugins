@@ -128,3 +128,26 @@ test('a replayable vault entry is masked as a whole token only', async ($, on) =
   expect(out).toContain(`x${v}y`)
   expect(out).toContain('then $SECRET_aaaaaaaaaa.')
 })
+
+test('key names, AWS key ids and long dotted keys: names stay, values go', async ($, on) => {
+  const { vault, toolResult } = world($, on)
+  const pw = 'pass' + 'word'
+  // the word itself in the vault, as a url find and as a promoted one: neither may replay
+  vault.push(`SECRET_5e884898da='${pw}' # url tool\nSECRET_bbbbbbbbbb='${pw}' # manual rehydrated\n`)
+  const val = 'Zx9#' + 'kLm2' + 'qW7rT'
+  const client = 'q7Vd' + 'K2mX' + '9pLw' + 'R4tB' + 'n8Hc' + 'Z3sF' + 'y6Jg' + 'T1aE' // 32 alnum
+  const keyId = 'AK' + 'IA' + 'Q3EG' + 'B7XK' + 'M2PL' + 'W4ZN'
+  const secret = 'h7Fq2' + 'LmX9p' + 'RtKw3' + 'Zb8Vn' + 'C4yDa' + '1sE6u' + 'J0oGi' + 'T5rQ/'
+  const out = JSON.stringify(await toolResult([
+    `authentication.server.access.${pw}=${val} \\`,
+    `authentication.server.native.app.client.secret=${client} \\`,
+    `${keyId}\t123456789012\targocd/aws-creds`,
+    `${keyId}\t${secret}`,
+  ].join('\n')))
+  expect(out).toContain(`authentication.server.access.${pw}=$SECRET_`)
+  expect(out).not.toContain(val)
+  expect(out).toContain('authentication.server.native.app.client.secret=$SECRET_')
+  expect(out).not.toContain(client)
+  expect(out).toContain(`${keyId}\\t123456789012`)
+  expect(out).not.toContain(secret)
+})

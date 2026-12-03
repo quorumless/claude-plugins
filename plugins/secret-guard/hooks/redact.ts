@@ -44,7 +44,8 @@ const RULES: readonly Rule[] = [
   { id: 'grafana', tier: 'high', re: /\bglsa_[A-Za-z0-9]{32}_[A-Fa-f0-9]{8}\b/g }, // Grafana service account
   { id: 'telegram', tier: 'high', re: /\b\d{8,10}:AA[\w-]{33}\b/g }, // Telegram bot (not <account id>:AWSReservedSSO_...)
   // AWS: labelled secret/session token (aws sts JSON, CloudTrail, credentials files), STS token by its
-  // prefix, and a bare 40-char secret on the line of a key id; docs examples end in EXAMPLE(KEY)
+  // prefix, and a bare 40-char secret on the line of a key id; docs examples end in EXAMPLE(KEY).
+  // The key id alone (AKIA/ASIA...) is an identifier, shared for incident response: not masked
   {
     id: 'aws-secret', tier: 'high', check: v => !AWS_EXAMPLE.test(v),
     re: /(?:aws_?)?secret_?access_?key["']?[ \t]*[:=][ \t]*["']?([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])/gi,
@@ -55,7 +56,6 @@ const RULES: readonly Rule[] = [
     id: 'aws-pair', tier: 'high', check: v => !AWS_EXAMPLE.test(v) && /[a-z]/.test(v) && /[A-Z]/.test(v),
     re: /\b(?:AKIA|ASIA)[A-Z2-7]{16}\b[^\n]{0,200}?[ \t]([A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])/g,
   },
-  { id: 'aws-key-id', tier: 'high', re: /\b(?:AKIA|ASIA)[A-Z2-7]{16}\b/g, check: v => !AWS_EXAMPLE.test(v) }, // AWS key id
   { id: 'age', tier: 'high', re: /\bAGE-SECRET-KEY-1[A-Z0-9]{58}\b/g }, // age identity (sops)
   // GitLab routable PAT before the generic prefix rule, which stops at the . and leaves the tail visible
   { id: 'gitlab-pat', tier: 'high', re: /\bglpat-[0-9A-Za-z_-]{27,300}\.[0-9a-z]{2}[0-9a-z]{7}\b/g },
@@ -83,7 +83,7 @@ const RULES: readonly Rule[] = [
     id: 'keyword',
     tier: 'keyword',
     // a $SECRET_x / ${SECRET_x} placeholder is never the key: masking one value must not cascade
-    re: /(?<=^|[\s"'{(,])(?<!\$\{)(?:[\w.-]{0,30}?[_.-])?(?:passw(?:or)?d|passwd|pwd|passphrase|has[lł][oa]|secret|token|api[_-]?key|auth[_-]?(?:token|key)|credentials?|creds|master[_-]?key|private[_-]?key)(?:[_.-][\w.-]{0,20})?(?![\p{L}\d])(?<!arn|id|_name|_version|_ref|_path|_file|_type|_charset|_rate|_method|_url)["']?[ \t]*(?::=|=>|[:=])[ \t]*["'`]?([^\s"'`,;]{6,200})/giu,
+    re: /(?<=^|[\s"'{(,])(?<!\$\{)(?:[\w.-]{0,60}?[_.-])?(?:passw(?:or)?d|passwd|pwd|passphrase|has[lł][oa]|secret|token|api[_-]?key|auth[_-]?(?:token|key)|credentials?|creds|master[_-]?key|private[_-]?key)(?:[_.-][\w.-]{0,20})?(?![\p{L}\d])(?<!arn|id|_name|_version|_ref|_path|_file|_type|_charset|_rate|_method|_url)["']?[ \t]*(?::=|=>|[:=])[ \t]*["'`]?([^\s"'`,;]{6,200})/giu,
     check: plausible,
   },
 ]
@@ -159,9 +159,15 @@ export const ruleOf = (note: string) => {
   return /^rule\d+$/.test(tag) ? LEGACY[Number(tag.slice(4))] ?? tag : tag
 }
 
+// a word, key or path ("password", "module_version:", "docs/README.md") or an AWS key id is no secret on its
+// own; replayed as a whole token it masks key names and file names everywhere. .env and kept entries still replay
+const notSecret = (v: string) => /^[\p{L}_.-]+[:/]?$/u.test(v) || PATHLIKE.test(v) || /^(?:AKIA|ASIA)[A-Z2-7]{16}$/.test(v)
+
 export const replayable = (value: string, note: string): boolean => {
   const id = ruleOf(note)
-  if (id === 'env' || id === 'manual') return true
+  if (id === 'env' || (id === 'manual' && note !== 'manual rehydrated')) return true
+  if (notSecret(value)) return false
+  if (id === 'manual') return true
   const rule = RULES.find(r => r.id === id && r.tier === 'high')
   if (!rule || (rule.check && !rule.check(value))) return false
   // a captured value (url password, bearer token) was checked above; the rest must still match whole
