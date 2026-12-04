@@ -22,7 +22,7 @@
     },
     {
       "name": "open-questions",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "source": "./plugins/open-questions",
       "description": "Tracks the questions Claude asks you: stable ids, a /q pane to answer, ignore, postpone or explain each, an open count in the status line"
     }

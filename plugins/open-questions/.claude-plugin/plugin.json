@@ -1,6 +1,6 @@
 {
   "name": "open-questions",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Tracks the questions the assistant asks you; answer, ignore or postpone them from the /q pane",
   "types": "./types/index.d.ts"
 }

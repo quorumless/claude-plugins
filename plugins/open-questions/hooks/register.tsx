@@ -204,7 +204,8 @@ export const register: Register = on => {
     if (e.origin.kind !== 'plugin') {
       registeredThisTurn = 0
       nudged = false
-      const sent = (await read($, questions)).filter(q => q.pending && mentionsId(e.text, q.id))
+      // a decision counts as sent when its line head ("Q3 (topic):") is in the message, so "what was Q3?" doesn't
+      const sent = (await read($, questions)).filter(q => q.pending && e.text.includes(`${q.id} (${q.topic}):`))
       if (sent.length) await save($, list => list.map(q => (sent.some(s => s.id === q.id) ? { ...q, pending: undefined } : q)))
     }
     return next(e)

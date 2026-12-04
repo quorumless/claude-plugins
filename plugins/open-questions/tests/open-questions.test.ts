@@ -95,6 +95,9 @@ test('pane: option, own answer, ignore and postpone go to the prompt box; sendin
   expect(await ui.find({ key: 'Q4:opt:0' })).toBeDefined()
   expect(await ui.find({ key: 'Q4:postpone' })).toBe(undefined)
 
+  // asking about a question by id doesn't count as sending its decision
+  await $.prompt.submit({ text: 'what was Q1 about?', wait: false, origin: { kind: 'composer' } })
+  expect(seen.status).toBe('4 to send')
   await $.prompt.submit({ text: seen.box, wait: false, origin: { kind: 'composer' } })
   expect(seen.status).toBe(undefined)
   await ui.unmount()
