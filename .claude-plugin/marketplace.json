@@ -19,6 +19,12 @@
       "name": "secret-guard",
       "source": "./plugins/secret-guard",
       "description": "Masks secrets in prompts, subagent messages and tool output; restores them only when a tool runs; blocks commits that leak them; /secret copies one to the clipboard"
+    },
+    {
+      "name": "open-questions",
+      "version": "0.1.0",
+      "source": "./plugins/open-questions",
+      "description": "Tracks the questions Claude asks you: stable ids, a /q pane to answer, ignore, postpone or explain each, an open count in the status line"
     }
   ]
 }
